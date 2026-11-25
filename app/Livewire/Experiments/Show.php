@@ -78,6 +78,7 @@ class Show extends Component
         return view('livewire.experiments.show', [
             'recordGroupsByFamily' => $recordGroupsByFamily,
             'compoundResultGroups' => $compoundResultGroups,
+            'hasElementalResults' => $this->experiment->records()->where('record_type', 'result_elemental_composition')->exists(),
             'samples' => $this->experiment->samples(),
         ])->layout('layouts.app');
     }

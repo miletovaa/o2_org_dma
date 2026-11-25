@@ -34,6 +34,11 @@
             @endif
         </div>
         <div class="flex items-center gap-2 shrink-0">
+            @if($hasElementalResults)
+                <a href="{{ route('experiments.elemental-results', $experiment) }}" wire:navigate class="border border-gray-300 text-gray-700 px-4 py-2 rounded-lg text-sm whitespace-nowrap hover:bg-gray-50">
+                    Elemental Results
+                </a>
+            @endif
             <a href="{{ route('experiment-records.import-elemental-composition', $experiment) }}" wire:navigate class="border border-gray-300 text-gray-700 px-4 py-2 rounded-lg text-sm whitespace-nowrap hover:bg-gray-50">
                 Import Elemental Composition
             </a>
