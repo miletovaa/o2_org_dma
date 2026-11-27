@@ -18,7 +18,8 @@ use Livewire\Component;
  *
  * A value is flagged "below LOD" when it is a "<…" string, or when the parent run's QC block
  * (details.elemental_qc.per_element.{symbol}.lod_ng_g, written by ElementalCompositionImporter)
- * gives an LOD and the value is under it. Below-LOD values are left out of the statistics.
+ * gives an LOD and the value is under it. Below-LOD values, and values flagged corrupted
+ * (details.corrupted = "yes"), are left out of the statistics.
  */
 class ElementalResults extends Component
 {
@@ -125,7 +126,7 @@ class ElementalResults extends Component
      *     performed_at: ?\Illuminate\Support\Carbon,
      *     performed_by: ?string,
      *     record_id: int,
-     *     cells: array<string, array{raw: mixed, numeric: ?float, below_lod: bool, lod: ?float}>,
+     *     cells: array<string, array{raw: mixed, corrupted: bool, numeric: ?float, below_lod: bool, lod: ?float}>,
      * }>
      */
     private function buildRows(Collection $results): Collection
@@ -155,6 +156,7 @@ class ElementalResults extends Component
 
                     $cells[$this->columnKey($symbol, $unit)] = [
                         'raw' => $raw,
+                        'corrupted' => ($record->details['corrupted'] ?? null) === 'yes',
                         'numeric' => $numeric,
                         'below_lod' => $belowLod,
                         'lod' => $lod,
@@ -175,10 +177,10 @@ class ElementalResults extends Component
     }
 
     /**
-     * Per column: count, mean, SD, min, max over numeric values at or above LOD, and how many
-     * values were below LOD.
+     * Per column: count, mean, SD, min, max over numeric values at or above LOD and not flagged
+     * corrupted, and how many values were below LOD / corrupted.
      *
-     * @return array<string, array{n: int, below_lod: int, mean: ?float, sd: ?float, min: ?float, max: ?float}>
+     * @return array<string, array{n: int, below_lod: int, corrupted: int, mean: ?float, sd: ?float, min: ?float, max: ?float}>
      */
     private function buildStats(Collection $rows, Collection $columns): array
     {
@@ -187,7 +189,7 @@ class ElementalResults extends Component
         foreach ($columns as $key => $column) {
             $cells = $rows->pluck("cells.{$key}")->filter();
             $values = $cells
-                ->filter(fn ($c) => ! $c['below_lod'] && $c['numeric'] !== null)
+                ->filter(fn ($c) => ! $c['below_lod'] && ! $c['corrupted'] && $c['numeric'] !== null)
                 ->pluck('numeric');
             $n = $values->count();
             $mean = $n ? $values->avg() : null;
@@ -198,6 +200,7 @@ class ElementalResults extends Component
             $stats[$key] = [
                 'n' => $n,
                 'below_lod' => $cells->where('below_lod', true)->count(),
+                'corrupted' => $cells->where('corrupted', true)->count(),
                 'mean' => $mean,
                 'sd' => $sd,
                 'min' => $n ? $values->min() : null,

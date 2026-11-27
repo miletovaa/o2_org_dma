@@ -208,6 +208,8 @@ class ExperimentRecord extends Model
                 ['key' => 'value', 'label' => 'Value', 'type' => 'number'],
                 ['key' => 'stdev', 'label' => 'Stdev', 'type' => 'number'],
                 ['key' => 'unit', 'label' => 'Unit', 'type' => 'text', 'default' => '%'],
+                // "yes" keeps the value stored but out of the elemental results overview's statistics.
+                ['key' => 'corrupted', 'label' => 'Corrupted', 'type' => 'select', 'options' => self::YES_NO],
             ],
             // result_mk_gc_ms / result_mk_gc_irms / result_voc_gc_ms / result_voc_gc_irms intentionally
             // fall through to default: they're no longer created as ExperimentRecord rows (see

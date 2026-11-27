@@ -42,15 +42,38 @@ class ElementalCompositionImporter
         'negotovost rm (ng/g)' => 'uncertainty',
     ];
 
+    public const CORRUPTED_YES = 'yes';
+
     /**
+     * Parses and saves in one go — kept for callers that don't need a preview step.
+     *
+     * @return array{total: int, importedSamples: int, importedRecords: int, errors: array<int, array{row: int, messages: string[]}>}
+     */
+    public function import(Collection $rows, Experiment $experiment, ?int $performedBy): array
+    {
+        $parsed = $this->parse($rows);
+        $result = $this->save([$parsed], $experiment, $performedBy);
+        $result['errors'] = $parsed['errors'];
+
+        return $result;
+    }
+
+    /**
+     * Reads one report into a plain array (safe to keep in Livewire state) without touching the
+     * database beyond looking samples up. Rows whose sample can't be matched, or that carry no
+     * values, are reported in `errors` and left out of `samples`.
+     *
      * @return array{
+     *     file: ?string,
+     *     elements: string[],
+     *     qc: array{elements: string[], per_element: array<string, array<string, mixed>>, standards: array},
+     *     note: ?string,
      *     total: int,
-     *     importedSamples: int,
-     *     importedRecords: int,
+     *     samples: array<int, array{row: int, performed_at: ?string, sample_identifier: string, sample_id: int, values: array<string, mixed>}>,
      *     errors: array<int, array{row: int, messages: string[]}>,
      * }
      */
-    public function import(Collection $rows, Experiment $experiment, ?int $performedBy): array
+    public function parse(Collection $rows, ?string $fileName = null): array
     {
         $rows = $rows->values();
 
@@ -60,67 +83,104 @@ class ElementalCompositionImporter
 
         $sampleRows = $this->parseSampleRows($rows, $resultsStartIndex, $elements);
 
-        $total = count($sampleRows);
+        $samples = [];
         $errors = [];
+
+        foreach ($sampleRows as $sampleRow) {
+            $sample = Sample::where('lab_sample_id', $sampleRow['sample_identifier'])
+                ->orWhere('external_id', $sampleRow['sample_identifier'])
+                ->first();
+
+            if (! $sample) {
+                $errors[] = [
+                    'row' => $sampleRow['row'],
+                    'messages' => ["No sample found matching id \"{$sampleRow['sample_identifier']}\"."],
+                ];
+
+                continue;
+            }
+
+            if ($sampleRow['values'] === []) {
+                $errors[] = ['row' => $sampleRow['row'], 'messages' => ['No element values on this row.']];
+
+                continue;
+            }
+
+            $samples[] = $sampleRow + ['sample_id' => $sample->id];
+        }
+
+        return [
+            'file' => $fileName,
+            'elements' => $elements,
+            'qc' => [
+                'elements' => $elements,
+                'per_element' => $headerPerElement,
+                'standards' => $standards,
+            ],
+            'note' => $note ?: null,
+            'total' => count($sampleRows),
+            'samples' => $samples,
+            'errors' => $errors,
+        ];
+    }
+
+    /**
+     * Stores parsed reports (from parse()) in one transaction. `$corrupted` holds the values to
+     * flag as corrupted, keyed "{fileIndex}:{sampleIndex}:{symbol}" — they're still stored, with
+     * details.corrupted = "yes", so they stay traceable but are kept out of the results overview's
+     * statistics.
+     *
+     * @param  array<int, array>  $parsedFiles
+     * @param  array<string, bool>  $corrupted
+     * @return array{total: int, importedSamples: int, importedRecords: int, corruptedValues: int}
+     */
+    public function save(array $parsedFiles, Experiment $experiment, ?int $performedBy, array $corrupted = []): array
+    {
+        $total = 0;
         $importedSamples = 0;
         $importedRecords = 0;
+        $corruptedValues = 0;
 
-        DB::transaction(function () use ($sampleRows, $experiment, $performedBy, $headerPerElement, $standards, $elements, $note, &$errors, &$importedSamples, &$importedRecords) {
-            foreach ($sampleRows as $sampleRow) {
-                $sample = Sample::where('lab_sample_id', $sampleRow['sample_identifier'])
-                    ->orWhere('external_id', $sampleRow['sample_identifier'])
-                    ->first();
+        DB::transaction(function () use ($parsedFiles, $experiment, $performedBy, $corrupted, &$total, &$importedSamples, &$importedRecords, &$corruptedValues) {
+            foreach ($parsedFiles as $fileIndex => $parsed) {
+                $total += $parsed['total'];
 
-                if (! $sample) {
-                    $errors[] = [
-                        'row' => $sampleRow['row'],
-                        'messages' => ["No sample found matching id \"{$sampleRow['sample_identifier']}\"."],
-                    ];
-
-                    continue;
-                }
-
-                if ($sampleRow['values'] === []) {
-                    $errors[] = ['row' => $sampleRow['row'], 'messages' => ['No element values on this row.']];
-
-                    continue;
-                }
-
-                $analysisRecord = ExperimentRecord::create([
-                    'experiment_id' => $experiment->id,
-                    'sample_id' => $sample->id,
-                    'record_type' => 'analysis_elemental_composition',
-                    'performed_by' => $performedBy,
-                    'performed_at' => $sampleRow['performed_at'],
-                    'note' => $note ?: null,
-                    'details' => [
-                        'elemental_qc' => [
-                            'elements' => $elements,
-                            'per_element' => $headerPerElement,
-                            'standards' => $standards,
-                        ],
-                    ],
-                ]);
-                $importedRecords++;
-
-                foreach ($sampleRow['values'] as $symbol => $value) {
-                    ExperimentRecord::create([
+                foreach ($parsed['samples'] as $sampleIndex => $sampleRow) {
+                    $analysisRecord = ExperimentRecord::create([
                         'experiment_id' => $experiment->id,
-                        'sample_id' => $sample->id,
-                        'parent_record_id' => $analysisRecord->id,
-                        'record_type' => 'result_elemental_composition',
+                        'sample_id' => $sampleRow['sample_id'],
+                        'record_type' => 'analysis_elemental_composition',
                         'performed_by' => $performedBy,
                         'performed_at' => $sampleRow['performed_at'],
-                        'details' => [
-                            'element' => $symbol,
-                            'value' => $value,
-                            'unit' => 'ng/g',
-                        ],
+                        'note' => $parsed['note'],
+                        'details' => array_filter([
+                            'source_file' => $parsed['file'],
+                            'elemental_qc' => $parsed['qc'],
+                        ], fn ($v) => $v !== null),
                     ]);
                     $importedRecords++;
-                }
 
-                $importedSamples++;
+                    foreach ($sampleRow['values'] as $symbol => $value) {
+                        $details = ['element' => $symbol, 'value' => $value, 'unit' => 'ng/g'];
+                        if (! empty($corrupted["{$fileIndex}:{$sampleIndex}:{$symbol}"])) {
+                            $details['corrupted'] = self::CORRUPTED_YES;
+                            $corruptedValues++;
+                        }
+
+                        ExperimentRecord::create([
+                            'experiment_id' => $experiment->id,
+                            'sample_id' => $sampleRow['sample_id'],
+                            'parent_record_id' => $analysisRecord->id,
+                            'record_type' => 'result_elemental_composition',
+                            'performed_by' => $performedBy,
+                            'performed_at' => $sampleRow['performed_at'],
+                            'details' => $details,
+                        ]);
+                        $importedRecords++;
+                    }
+
+                    $importedSamples++;
+                }
             }
         });
 
@@ -128,7 +188,7 @@ class ElementalCompositionImporter
             'total' => $total,
             'importedSamples' => $importedSamples,
             'importedRecords' => $importedRecords,
-            'errors' => $errors,
+            'corruptedValues' => $corruptedValues,
         ];
     }
 

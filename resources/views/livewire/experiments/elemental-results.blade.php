@@ -19,6 +19,7 @@
         'min' => 'Min',
         'max' => 'Max',
         'below_lod' => 'n < LOD',
+        'corrupted' => 'n corrupted',
     ];
 @endphp
 
@@ -29,7 +30,7 @@
             <h1 class="text-2xl font-semibold mt-1">Elemental composition — results overview</h1>
             <p class="text-sm text-gray-500 mt-1">
                 {{ $totalRuns }} sample run(s) · {{ $columns->count() }} element(s).
-                Values below the run's LOD are shown in grey and left out of the statistics.
+                Values below the run's LOD (grey) and values flagged corrupted (red, struck through) are left out of the statistics.
             </p>
         </div>
         <a href="{{ route('experiment-records.import-elemental-composition', $experiment) }}" wire:navigate class="border border-gray-300 text-gray-700 px-4 py-2 rounded-lg text-sm whitespace-nowrap hover:bg-gray-50 shrink-0">
@@ -90,6 +91,10 @@
                                     @php($cell = $row['cells'][$key] ?? null)
                                     @if(!$cell)
                                         <td class="p-3 text-right text-gray-300">—</td>
+                                    @elseif($cell['corrupted'])
+                                        <td class="p-3 text-right text-red-500 line-through tabular-nums whitespace-nowrap" title="Flagged corrupted">
+                                            {{ $cell['numeric'] !== null ? $fmt($cell['numeric']) : $cell['raw'] }}
+                                        </td>
                                     @elseif($cell['below_lod'])
                                         <td class="p-3 text-right text-gray-400 tabular-nums whitespace-nowrap" title="Below LOD{{ $cell['lod'] !== null ? ' ('.$fmt($cell['lod']).')' : '' }}">
                                             @if($maskBelowLod)
@@ -119,7 +124,7 @@
                                 @foreach($columns as $key => $column)
                                     @php($value = $stats[$key][$stat])
                                     <td class="px-3 py-2 text-right tabular-nums whitespace-nowrap">
-                                        @if(in_array($stat, ['n', 'below_lod'], true))
+                                        @if(in_array($stat, ['n', 'below_lod', 'corrupted'], true))
                                             {{ $value }}
                                         @else
                                             {{ $fmt($value) }}
